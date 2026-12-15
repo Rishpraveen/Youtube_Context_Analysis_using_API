@@ -1,4 +1,4 @@
-"""Native messaging helper for YouTube Context Analyzer.
+"""Native messaging helper for Ask This Video for YouTube.
 
 The browser starts this program and talks to it over stdin and stdout. Only the extension
 listed in the host manifest may do so. It downloads videos with yt-dlp and, if

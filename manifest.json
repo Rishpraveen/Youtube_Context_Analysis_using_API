@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "YouTube Context Analyzer",
-  "version": "1.0.0",
+  "name": "Ask This Video for YouTube",
+  "short_name": "Ask This Video",
+  "version": "1.0.1",
   "description": "Ask questions about any YouTube video and see how viewers feel, using a local model or your own API key.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuJ4KXSwjRd2/XDtsEpsan6cN1fdw/QfO505uoiagO21x8kSYmxjW+nawm/ACQn5cpQ96sZ8mH2cgQ4G0wK8SQ0yFhXNw610+DYdBbhwXNavn/zlOmaSp/gq5/rA8YjfJVCMEoJrGR/VLucYAxShwreHVvDFGliAa3Ih3Hy1r2pp7pAhwLdEWFUqha4WIuDPKEAu4Mydbd4R1i0BxMaxiJaIuVy55U+mcp91viiXpnNb633BVUO6d+m4bJBnI3/uFhTYDz2mS0xEe+hdlDvgSDS8+SIphI3Rqzjqf3S/4jvsQfV8G2YBHt1B2MamjGaw6vE2ylgpz/3Uje3iNDZWEWQIDAQAB",
   "minimum_chrome_version": "116",

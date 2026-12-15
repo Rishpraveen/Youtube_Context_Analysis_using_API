@@ -1,1 +1,1 @@
-{ "name": "youtube-context-analyzer", "private": true, "type": "module", "scripts": { "test": "node --test" } }
+{ "name": "ask-this-video", "private": true, "type": "module", "scripts": { "test": "node --test" } }

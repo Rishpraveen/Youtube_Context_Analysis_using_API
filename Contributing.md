@@ -1,6 +1,6 @@
-# Contributing to YouTube Context Analyzer Extension
+# Contributing to Ask This Video for YouTube
 
-First off, thank you for considering contributing to YouTube Context Analyzer Extension! 🎉 It's people like you that make this extension better for everyone.
+First off, thank you for considering contributing to Ask This Video for YouTube! 🎉 It's people like you that make this extension better for everyone.
 
 ## Code of Conduct
 
@@ -32,8 +32,8 @@ Before you begin, ensure you have:
 
 1. **Fork the repository**
    ```bash
-   git clone https://github.com/YOUR_USERNAME/Youtube_Context_Analysis_using_API.git
-   cd Youtube_Context_Analysis_using_API
+   git clone https://github.com/YOUR_USERNAME/ask-this-video.git
+   cd ask-this-video
    ```
 
 2. **Load the extension in development mode**
@@ -60,7 +60,7 @@ We use GitHub flow, so all changes happen through pull requests:
 
 ### Reporting Bugs
 
-Before creating bug reports, please check the [existing issues](https://github.com/Rishpraveen/Youtube_Context_Analysis_using_API/issues) to avoid duplicates.
+Before creating bug reports, please check the [existing issues](https://github.com/Rishpraveen/ask-this-video/issues) to avoid duplicates.
 
 **When submitting a bug report, please include:**
 
@@ -124,8 +124,8 @@ We welcome feature suggestions! Before creating a feature request:
 
 #### Areas where we need help:
 
-- **Bug fixes**: Check our [issues labeled "bug"](https://github.com/Rishpraveen/Youtube_Context_Analysis_using_API/labels/bug)
-- **Feature implementations**: Issues labeled ["enhancement"](https://github.com/Rishpraveen/Youtube_Context_Analysis_using_API/labels/enhancement)
+- **Bug fixes**: Check our [issues labeled "bug"](https://github.com/Rishpraveen/ask-this-video/labels/bug)
+- **Feature implementations**: Issues labeled ["enhancement"](https://github.com/Rishpraveen/ask-this-video/labels/enhancement)
 - **Documentation**: Improvements to README, code comments, or user guides
 - **Testing**: Adding unit tests or integration tests
 - **Performance**: Optimizing transcript processing or API calls
@@ -135,7 +135,7 @@ We welcome feature suggestions! Before creating a feature request:
 #### Getting started with code contributions:
 
 1. **Find an issue to work on**
-   - Look for issues labeled ["good first issue"](https://github.com/Rishpraveen/Youtube_Context_Analysis_using_API/labels/good%20first%20issue) if you're new
+   - Look for issues labeled ["good first issue"](https://github.com/Rishpraveen/ask-this-video/labels/good%20first%20issue) if you're new
    - Comment on the issue to let others know you're working on it
 
 2. **Create a feature branch**
@@ -324,7 +324,7 @@ Before submitting a PR, test these scenarios:
 If you need help:
 
 1. Check the [README](README.md) and existing documentation
-2. Search [existing issues](https://github.com/Rishpraveen/Youtube_Context_Analysis_using_API/issues)
+2. Search [existing issues](https://github.com/Rishpraveen/ask-this-video/issues)
 3. Create a new issue with the "question" label
 4. Be specific about what you're trying to do and what's not working
 

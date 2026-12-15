@@ -58,7 +58,7 @@ def install(whisper):
         LAUNCHER.chmod(0o755)
     manifest = json.dumps({
         "name": NAME,
-        "description": "Downloads videos for YouTube Context Analyzer",
+        "description": "Downloads videos for Ask This Video for YouTube",
         "path": str(LAUNCHER),
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{EXTENSION}/"],

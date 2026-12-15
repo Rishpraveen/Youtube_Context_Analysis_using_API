@@ -1,4 +1,4 @@
-# YouTube Context Analyzer
+# Ask This Video for YouTube
 
 A Chrome and Edge extension that adds a side panel to YouTube for asking questions about a video, with a local model or your own API key.
 
