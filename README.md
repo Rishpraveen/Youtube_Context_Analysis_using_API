@@ -4,6 +4,7 @@ A Chrome and Edge extension that adds a side panel to YouTube for asking questio
 
 - **Ask:** questions and summaries based on the transcript, with clickable timestamps
 - **Insights:** comment sentiment, common themes, and the video's tone over time
+- **Trust check:** the type of video, what speakers say about their qualifications, warning signs, and claims to check
 - **Transcript:** search, copy, and save
 - **Download:** video or MP3 through yt-dlp (optional)
 
@@ -37,6 +38,7 @@ Local models keep everything on your computer. API providers receive your questi
 
 - It reads YouTube's page, so a redesign can break it.
 - Shorts must be opened in the standard player to read their captions.
+- The trust check shows evidence, not a verdict. Its ratings are the model's opinion and can be wrong.
 - The quick sentiment estimate uses a word list and misses sarcasm.
 
 ## Development

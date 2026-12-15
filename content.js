@@ -35,17 +35,25 @@
     return stamp.trim().split(':').reduce((t, n) => t * 60 + Number(n), 0);
   }
 
+  // After a click the address changes first and the page about a second later. Until then the title,
+  // numbers, comments and transcript still belong to the previous video, so wait for YouTube's own marker.
+  const pageFor = (id) => until(() => {
+    const el = $('ytd-watch-metadata');
+    const shown = el?.getAttribute('video-id');
+    return el && (!shown || shown === id) && clean($('h1', el)?.textContent) && el;
+  }, 10000);
+
   async function getVideo() {
     const id = videoId();
     if (!id) return { id: null };
     const short = location.pathname.startsWith('/shorts/');
-    const root = short ? null : await until(() => {
-      const el = $('ytd-watch-metadata');
-      return el && clean($('h1', el)?.textContent) && el;
-    });
-    if (!root) return { id, short, title: document.title.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, ''), chapters: [] };
+    const root = short ? null : await pageFor(id);
+    if (videoId() !== id) return { id: null };
+    if (!root) return { id, short, partial: !short, title: document.title.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, ''), chapters: [] };
 
-    const info = clean($('ytd-watch-info-text tp-yt-paper-tooltip, #info-container', root)?.textContent);
+    // Not #info-container: its rolling counter holds every digit from 0 to 9, hidden.
+    const info = clean($('ytd-watch-info-text tp-yt-paper-tooltip', root)?.textContent);
+    const views = info.match(/^\d[\d.,\u00a0\u202f ]*/)?.[0] || $('#view-count', root)?.ariaLabel;
     const like = $('like-button-view-model button', root);
     const seen = new Set();
     const chapters = $$('ytd-macro-markers-list-item-renderer').map((el) => ({
@@ -58,11 +66,14 @@
       channel: clean($('ytd-channel-name a', root)?.textContent),
       subscribers: clean($('#owner-sub-count', root)?.textContent),
       info,
-      views: /\d/.test(info) ? toNumber(info) : null,
+      views: toNumber(views),
       likes: /\d/.test(like?.ariaLabel || '') ? toNumber(like.ariaLabel.match(/\d[\d.,   ]*/)[0]) : null,
       commentCount: toNumber($('ytd-comments-header-renderer #count')?.textContent),
       description: ($('ytd-text-inline-expander yt-attributed-string, #description-inline-expander', root)?.textContent || '').trim().slice(0, 3000),
       chapters,
+      // YouTube's own note on some channels, such as "From an accredited US hospital".
+      sourceLabel: ($$('ytd-info-panel-content-renderer').find((e) => e.offsetParent)?.innerText || '').trim().split('\n')[0].trim(),
+      paid: !!clean($('.ytp-paid-content-overlay')?.textContent),
     };
   }
 
@@ -78,6 +89,7 @@
   async function getTranscript() {
     const id = videoId();
     if (location.pathname.startsWith('/shorts/')) return { error: 'short' };
+    await pageFor(id);
     const button = await until(() => $('ytd-watch-metadata ytd-video-description-transcript-section-renderer button')
       || $('ytd-video-description-transcript-section-renderer button'), 6000);
     const wasOpen = $$(SEGMENTS).some((el) => el.offsetParent);
@@ -114,6 +126,7 @@
   async function getComments(max) {
     const id = videoId();
     if (location.pathname.startsWith('/shorts/')) return { error: 'short' };
+    await pageFor(id);
     const section = await until(() => $('ytd-comments'));
     if (!section) return { error: 'none' };
     const back = window.scrollY;

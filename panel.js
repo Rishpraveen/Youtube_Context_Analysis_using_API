@@ -1,8 +1,9 @@
 import { button, h } from './lib/dom.js';
 import { openMenu, renderJobs, startTranscript } from './lib/downloads-ui.js';
 import { PROVIDERS, isLocalUrl, loadSettings, saveSettings, syncOllamaRule } from './lib/settings.js';
-import { listModels } from './lib/llm.js';
+import { listModels, suggestModel } from './lib/llm.js';
 import { ask, commentThemes, isAboutComments, labelComments } from './lib/answer.js';
+import { REGISTERS, checkVideo } from './lib/check.js';
 import { classify, tally, toneOverTime, topTerms } from './lib/sentiment.js';
 import { parseTranscript, toStamp, words } from './lib/transcript.js';
 import { renderMarkdown } from './lib/markdown.js';
@@ -51,9 +52,10 @@ async function follow() {
     render();
     return;
   }
-  if (state?.id === id && state.tabId === t.id) return;
+  if (state?.id === id && state.tabId === t.id && !state.incomplete) return;
   $('download').hidden = true;
   const s = state = stateFor(id, t.id);
+  s.incomplete = false;
   render();
   s.segments ||= await cacheGet(id);
   await loadVideo(s);
@@ -63,10 +65,12 @@ async function follow() {
 async function loadVideo(s) {
   for (let i = 0; i < 5; i++) {
     const v = await callPage(s.tabId, { type: 'video' }).catch(() => null);
-    if (v?.id === s.id && v.title) { s.video = v; return; }
+    if (s !== state) return;
+    if (v?.id === s.id && v.title && !v.partial) { s.video = v; return; }
     await new Promise((r) => setTimeout(r, 600));
   }
   if (s.video.title === 'Loading…') s.video.title = 'This video';
+  s.incomplete = true; // try again the next time this video is shown
 }
 
 async function seek(t) {
@@ -203,6 +207,7 @@ function go(name) {
 const SUGGESTIONS = [
   ['Summarize the video', 'Summarize the video'],
   ['Key takeaways', 'List the key takeaways from the video'],
+  ['Can I trust this video?', null],
   ['Explain this moment', 'Explain what is being said at this moment in simple terms'],
   ['What do viewers think?', 'What do viewers say in the comments? Cover praise, criticism and questions'],
   ['Quiz me', 'Quiz me on the video with five short questions, then list the answers at the end'],
@@ -218,7 +223,11 @@ function renderAsk() {
     if (ready) {
       box.append(
         h('p', { class: 'muted' }, 'Answers come from the transcript, with timestamps you can click.'),
-        h('div', { class: 'chips' }, SUGGESTIONS.map(([label, q]) => button(label, () => send(q)))),
+        h('div', { class: 'chips' }, SUGGESTIONS.map(([label, q]) => button(label, () => {
+          if (q) { send(q); return; }
+          go('insights');
+          check(s);
+        }))),
       );
     } else {
       box.append(
@@ -332,9 +341,10 @@ $('model-line').addEventListener('click', () => go('settings'));
 const MOODS = { positive: 'Positive', neutral: 'Neutral', negative: 'Negative', unknown: 'Not read' };
 
 /** Run a slow Insights job with a status line, a Stop button and error reporting. */
-async function work(s, first, job) {
+async function work(s, task, first, job) {
   if (s.working) return;
   s.stopWork = new AbortController();
+  s.task = task;
   s.insightError = null;
   const say = (text) => { s.working = text; if (s === state) renderTab('insights'); };
   say(first);
@@ -347,13 +357,13 @@ async function work(s, first, job) {
   if (s === state) renderTab('insights');
 }
 
-const analyse = (s) => work(s, 'Reading the transcript', async (say) => {
+const analyse = (s) => work(s, 'comments', 'Reading the transcript', async (say) => {
   await loadTranscript(s);
   say('Loading comments');
   await loadComments(s);
 });
 
-const analyseWithModel = (s) => work(s, 'Reading comments', async (say, signal) => {
+const analyseWithModel = (s) => work(s, 'comments', 'Reading comments', async (say, signal) => {
   const moods = await labelComments(settings, s, { signal, onStatus: say });
   if (!moods.size) throw new Error('The model did not return labels that could be read. Try a larger model.');
   s.comments.forEach((c, i) => { if (moods.has(i)) c.mood = moods.get(i); });
@@ -362,11 +372,18 @@ const analyseWithModel = (s) => work(s, 'Reading comments', async (say, signal) 
   s.themes = await commentThemes(settings, s, { signal });
 });
 
+const check = (s) => (modelName() ? work(s, 'check', 'Reading the transcript', async (say, signal) => {
+  await loadTranscript(s);
+  signal.throwIfAborted();
+  await loadVideo(s); // YouTube adds its source note a little after the page opens
+  s.check = { ...await checkVideo(settings, s, { signal, onStatus: say }), model: modelName() };
+}) : go('settings'));
+
 function renderInsights() {
   const s = state;
   const root = $('insights');
   const top = root.scrollTop;
-  root.replaceChildren(...[statsBlock(s), commentsBlock(s), toneBlock(s), s.comments && listBlock(s)].filter(Boolean));
+  root.replaceChildren(...[statsBlock(s), checkBlock(s), commentsBlock(s), toneBlock(s), s.comments && listBlock(s)].filter(Boolean));
   root.scrollTop = top;
 }
 
@@ -379,6 +396,54 @@ function statsBlock({ video: v }) {
   ].filter(Boolean);
   return items.length > 0 && h('div', { class: 'block stats' },
     items.map(([value, label, exact]) => h('div', { title: exact }, h('b', {}, value), h('span', {}, label))));
+}
+
+const link = (text, href) => h('a', { href, target: '_blank', rel: 'noreferrer' }, text);
+
+function quoted(item, label, note) {
+  const where = item.t != null ? h('button', { type: 'button', class: 'stamp', title: 'Play from here', onclick: () => seek(item.t) }, toStamp(item.t))
+    : h('span', { class: 'muted' }, item.from === 'description' ? 'in the description' : '');
+  return h('li', {}, label && h('strong', {}, label), label && h('br'), `“${item.quote}” `, where, note && h('div', { class: 'muted small' }, note));
+}
+
+function checkBlock(s) {
+  const c = s.check;
+  const busy = s.working && s.task === 'check';
+  const box = h('div', { class: 'block', id: 'check' }, h('h2', {}, 'Can I trust this?'));
+  if (s.insightError && s.task === 'check') box.append(errorBox(s.insightError));
+  if (busy) box.append(h('div', { class: 'row' }, status(s.working), button('Stop', () => s.stopWork?.abort(), 'text-btn')));
+  if (!c) {
+    if (!busy) {
+      box.append(
+        h('p', { class: 'muted' }, 'Finds the type of video, what the speaker says about their qualifications, and claims or warning signs to check.'),
+        button(modelName() ? 'Check this video' : 'Choose a model', () => check(s), 'btn solid'),
+      );
+    }
+    return box;
+  }
+  const { channel, sourceLabel, paid } = s.video;
+  const registers = REGISTERS[c.topic] || [];
+  const section = (title, items) => items.length > 0 && [h('h3', {}, title), h('ul', {}, items)];
+  box.append(...[
+    h('p', { class: `advice ${c.advice.level}` }, c.advice.text),
+    h('p', {}, h('strong', {}, 'Type: '), c.type),
+    h('h3', {}, 'Who is speaking'),
+    sourceLabel && h('p', {}, `YouTube’s note on this channel: “${sourceLabel}”.`),
+    c.self.length
+      ? [h('p', {}, 'They say this about themselves. It has not been verified:'), h('ul', {}, c.self.map((x) => quoted(x)))]
+      : h('p', {}, c.hasTranscript ? 'No qualification was found in the transcript or description.' : 'No qualification was found in the description.'),
+    registers.length > 0 && [
+      h('p', {}, 'Look up their name on an official register:'),
+      h('ul', {}, registers.map(([name, url]) => h('li', {}, link(name, url)))),
+    ],
+    channel && h('p', {}, link(`Search the web for ${channel}`, `https://www.google.com/search?q=${encodeURIComponent(`"${channel}" qualifications`)}`)),
+    section('Warning signs', c.warnings.map((x) => quoted(x, x.label))),
+    section('Claims to check', c.claims.map((x) => quoted(x, x.label, x.reason))),
+    (paid || c.promo) && h('p', {}, paid ? 'YouTube marks this video as including paid promotion.' : 'The description mentions sponsors, discounts or affiliate links.'),
+    h('p', { class: 'muted small' }, `Ratings are the opinion of ${c.model}, not a fact check, and it can be wrong. A missing qualification or YouTube note does not mean someone is unqualified.`),
+    !busy && button('Check again', () => check(s)),
+  ].flat().filter(Boolean));
+  return box;
 }
 
 function splitBar(counts, total) {
@@ -401,14 +466,15 @@ function headline(n, total) {
 
 function commentsBlock(s) {
   const box = h('div', { class: 'block' }, h('h2', {}, 'How viewers feel'));
-  if (s.insightError) box.append(errorBox(s.insightError));
-  const progress = s.working && h('div', { class: 'row' }, status(s.working), s.comments && button('Stop', () => s.stopWork?.abort(), 'text-btn'));
+  const mine = s.task === 'comments';
+  if (s.insightError && mine) box.append(errorBox(s.insightError));
+  const progress = s.working && mine && h('div', { class: 'row' }, status(s.working), s.comments && button('Stop', () => s.stopWork?.abort(), 'text-btn'));
   if (!s.comments) {
     if (progress) box.append(progress);
     else {
       box.append(
         h('p', { class: 'muted' }, `Reads up to ${settings.maxComments} top comments.${settings.youtubeKey ? '' : ' The page scrolls down while they load, then returns to where you were.'}`),
-        button(s.insightError ? 'Try again' : 'Analyse comments', () => analyse(s), 'btn solid'),
+        button(s.insightError && mine ? 'Try again' : 'Analyse comments', () => analyse(s)),
       );
     }
     return box;
@@ -592,8 +658,8 @@ function renderSettings() {
         if (id === 'ollama') await syncOllamaRule(draft);
         const found = await listModels(draft, id);
         if (!found.length) throw new Error(id === 'ollama' ? 'Ollama is running but has no models. Run "ollama pull llama3.2" first.' : 'The server returned no models. Type the name instead.');
-        picker.replaceChildren(...found.map((m) => h('option', { value: m }, m)));
-        if (!found.includes(conf.model)) [conf.model] = found;
+        if (!found.includes(conf.model)) conf.model = suggestModel(id, found);
+        picker.replaceChildren(conf.model ? '' : h('option', { value: '' }, 'Choose a model'), ...found.map((m) => h('option', { value: m }, m)));
         picker.value = conf.model;
         picker.hidden = false;
         model.hidden = true;
@@ -699,7 +765,7 @@ if (onlySettings) {
   windowId = (await chrome.windows.getCurrent()).id;
   chrome.tabs.onActivated.addListener((i) => { if (i.windowId === windowId) follow(); });
   chrome.tabs.onUpdated.addListener((id, change, t) => {
-    if (t.active && t.windowId === windowId && (change.url || change.status === 'complete')) follow();
+    if (t.active && t.windowId === windowId && (change.url || change.title || change.status === 'complete')) follow();
   });
   chrome.storage.onChanged.addListener(async (c, area) => {
     if (area === 'session' && c.jobs) renderJobs($('jobs'), c.jobs.newValue || []);

@@ -4,7 +4,8 @@ import { estimateTokens, parseTranscript, rank, toPassages, toSeconds, toStamp, 
 import { classify, parseMoods, score, tally, toneOverTime, topTerms } from '../lib/sentiment.js';
 import { isAboutComments, isWholeVideo, pickSource } from '../lib/answer.js';
 import { defaults, isLocalUrl, migrate } from '../lib/settings.js';
-import { stripThinking } from '../lib/llm.js';
+import { chat, chatModels, stripThinking, suggestModel } from '../lib/llm.js';
+import { advice, parseCheck, quoteFinder } from '../lib/check.js';
 import { idFromUrl } from '../lib/page.js';
 
 test('timestamps convert both ways', () => {
@@ -91,4 +92,66 @@ test('settings, addresses and model output', () => {
   assert.equal(stripThinking('<think>hmm</think>\nHi'), 'Hi');
   assert.equal(idFromUrl('https://www.youtube.com/shorts/abcdefghijk'), 'abcdefghijk');
   assert.equal(idFromUrl('https://example.com/watch?v=x'), null);
+});
+
+test('lists only chat models and suggests a current one', () => {
+  const gemini = chatModels('gemini', ['antigravity-preview-05-2026', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-image',
+    'gemini-3.5-flash-preview-tts', 'gemini-2.5-pro', 'gemini-live-2.5-flash', 'gemini-embedding-001', 'gemma-3-27b-it', 'nano-banana-pro-preview']);
+  assert.deepEqual(gemini, ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-pro', 'gemma-3-27b-it']);
+  assert.equal(suggestModel('gemini', gemini), 'gemini-3.5-flash');
+  assert.equal(suggestModel('gemini', ['gemini-flash-latest', 'gemma-3-27b-it']), 'gemini-flash-latest');
+  assert.equal(suggestModel('huggingface', ['a/b']), '');
+  assert.equal(suggestModel('ollama', ['llama3.2:latest']), 'llama3.2:latest');
+});
+
+test('retries without a system message when the model refuses one', async (t) => {
+  const s = defaults();
+  s.provider = 'gemini';
+  Object.assign(s.providers.gemini, { key: 'k', model: 'gemma-3-27b-it' });
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    sent.push(messages);
+    return messages[0].role === 'system'
+      ? new Response('[{"error":{"message":"Developer instruction is not enabled for models/gemma-3-27b-it"}}]', { status: 400 })
+      : new Response('data: {"choices":[{"delta":{"content":"Hello"}}]}\n\ndata: [DONE]\n\n');
+  });
+  const messages = [{ role: 'system', content: 'Rules' }, { role: 'user', content: 'Hi' }];
+  assert.equal(await chat(s, messages), 'Hello');
+  assert.deepEqual(sent[1], [{ role: 'user', content: 'Rules\n\nHi' }]);
+});
+
+test('other errors are not retried', async (t) => {
+  const s = defaults();
+  s.provider = 'gemini';
+  Object.assign(s.providers.gemini, { key: 'k', model: 'x' });
+  const f = t.mock.method(globalThis, 'fetch', async () => new Response('{"error":{"message":"API key not valid"}}', { status: 400 }));
+  await assert.rejects(chat(s, [{ role: 'system', content: 'a' }, { role: 'user', content: 'b' }]), /key was rejected.*API key not valid/);
+  assert.equal(f.mock.callCount(), 1);
+});
+
+test('the check keeps only quotes that are really in the video, and finds their time itself', () => {
+  const segments = [{ t: 0, text: 'Hello, I am a heart' }, { t: 5, text: 'doctor in Chennai.' }, { t: 60, text: 'இந்த மருந்து எல்லா நோயையும் குணப்படுத்தும்' }];
+  const find = quoteFinder(segments, 'Buy my tonic with code CURE10 today');
+  const r = parseCheck([
+    'TYPE | Health advice', '**TOPIC** | Health',
+    'SELF | "I am a heart doctor in Chennai"',
+    'SELF | I have no medical degree at all',
+    '- WARNING | இந்த மருந்து எல்லா நோயையும் குணப்படுத்தும் | miracle promise',
+    'WARNING | buy my tonic with code CURE10 | selling',
+    'CLAIM | இந்த மருந்து எல்லா நோயையும் குணப்படுத்தும் | no good evidence | No drug cures everything',
+    'CLAIM | vaccines cause every illness known | disputed | invented quote',
+  ].join('\n'), find);
+  assert.deepEqual([r.type, r.topic, r.dropped], ['Health advice', 'health', 2]);
+  assert.deepEqual(r.self.map((x) => x.t), [0]);
+  assert.deepEqual(r.warnings.map((x) => [x.t, x.from]), [[60, 'transcript'], [null, 'description']]);
+  assert.equal(r.claims.length, 1);
+});
+
+test('advice comes from the evidence', () => {
+  const base = { topic: 'health', claims: [], warnings: [], hasTranscript: true };
+  assert.equal(advice({ ...base, warnings: [{}] }).level, 'high');
+  assert.equal(advice({ ...base, claims: [{ rating: 'supported' }] }).level, 'some');
+  assert.equal(advice({ ...base, topic: 'other' }).level, 'none');
+  assert.match(advice({ ...base, hasTranscript: false }).text, /Not enough/);
 });
