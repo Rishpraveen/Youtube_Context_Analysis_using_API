@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>YouTube Context Analyzer</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <header>
+    <div class="top">
+      <div id="title" class="title">Ask about a video</div>
+      <button id="open-download" class="icon" aria-label="Download this video" title="Download this video" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>
+      </button>
+      <button id="open-settings" class="icon" aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></svg>
+      </button>
+    </div>
+    <div role="tablist" class="tabs" id="tabs">
+      <button role="tab" id="tab-ask" aria-controls="ask" aria-selected="true">Ask</button>
+      <button role="tab" id="tab-insights" aria-controls="insights" aria-selected="false" tabindex="-1">Insights</button>
+      <button role="tab" id="tab-transcript" aria-controls="transcript" aria-selected="false" tabindex="-1">Transcript</button>
+    </div>
+  </header>
+  <div id="download" class="sheet" role="dialog" aria-label="Download" hidden></div>
+  <div id="jobs" hidden></div>
+
+  <main>
+    <section id="novideo" class="view empty" hidden>
+      <h2>Open a YouTube video</h2>
+      <p>Go to any video on YouTube and this panel will follow it.</p>
+    </section>
+    <section role="tabpanel" id="ask" class="view" aria-labelledby="tab-ask">
+      <div id="chat" class="scroll" aria-live="polite"></div>
+      <form id="composer">
+        <textarea id="question" rows="1" placeholder="Ask about this video" aria-label="Ask about this video"></textarea>
+        <button id="send" class="send" aria-label="Send">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+      </form>
+      <button id="model-line" class="model-line"></button>
+    </section>
+    <section role="tabpanel" id="insights" class="view scroll" aria-labelledby="tab-insights" hidden></section>
+    <section role="tabpanel" id="transcript" class="view scroll" aria-labelledby="tab-transcript" hidden></section>
+    <section id="settings" class="view scroll" hidden></section>
+  </main>
+  <div id="tip" role="status" hidden></div>
+</body>
+</html>

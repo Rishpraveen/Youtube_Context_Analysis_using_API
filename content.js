@@ -1,644 +1,198 @@
-console.log("YouTube Context Analyzer: Content script loaded (or injected).");
+// Reads what YouTube already shows on the page. No keys, no private endpoints.
+(() => {
+  if (globalThis.__ycaLoaded) return;
+  globalThis.__ycaLoaded = true;
 
-// Helper function to extract video ID from URL (supports both standard videos and Shorts)
-function getYouTubeVideoId() {
-    const url = window.location.href;
-    
-    // Check for standard YouTube video URL (/watch?v=)
-    const standardMatch = url.match(/[?&]v=([^&]+)/);
-    if (standardMatch) {
-        return standardMatch[1];
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+
+  async function until(fn, timeout = 8000, step = 150) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const v = fn();
+      if (v) return v;
+      if (Date.now() > end) return null;
+      await sleep(step);
     }
-    
-    // Check for YouTube Shorts URL (/shorts/)
-    const shortsMatch = url.match(/\/shorts\/([a-zA-Z0-9_-]+)/);
-    if (shortsMatch) {
-        return shortsMatch[1];
-    }
-    
-    return null;
-}
+  }
 
-// Function to extract video metadata
-function getVideoMetadata() {
-    const videoId = getYouTubeVideoId();
-    const title = document.querySelector('meta[property="og:title"]')?.content || 
-                 document.querySelector('title')?.textContent || 'Unknown Video';
-    const channelName = document.querySelector('ytd-channel-name yt-formatted-string')?.textContent || 'Unknown Channel';
-    
-    return { videoId, title, channelName };
-}
+  function videoId() {
+    const u = new URL(location.href);
+    return u.pathname === '/watch' ? u.searchParams.get('v') : u.pathname.match(/^\/(?:shorts|live)\/([\w-]{11})/)?.[1] || null;
+  }
 
-// Extract transcript from page (will be called via executeScript)
-function extractTranscriptFromPage() {
-    return new Promise((resolve, reject) => {
-        // Check if transcript button is already visible
-        const transcriptButton = Array.from(document.querySelectorAll('button'))
-            .find(button => button.textContent?.includes('Show transcript'));
-            
-        if (!transcriptButton) {
-            // Try to access "More" dropdown first if transcript button not found
-            const moreActionsButton = document.querySelector('button[aria-label="More actions"]');
-            if (moreActionsButton) {
-                moreActionsButton.click();
-                // Wait for menu to appear
-                setTimeout(() => {
-                    const showTranscriptMenuItem = Array.from(document.querySelectorAll('tp-yt-paper-item'))
-                        .find(item => item.textContent?.includes('Show transcript'));
-                    
-                    if (showTranscriptMenuItem) {
-                        showTranscriptMenuItem.click();
-                        // Wait for transcript to appear
-                        setTimeout(extractTranscriptText, 1000);
-                    } else {
-                        reject("Transcript option not found in menu");
-                    }
-                }, 500);
-            } else {
-                reject("Transcript button not found and cannot access 'More' menu");
-            }
-        } else {
-            transcriptButton.click();
-            // Wait for transcript to load
-            setTimeout(extractTranscriptText, 1000);
-        }
-        
-        function extractTranscriptText() {
-            const transcriptPanel = document.querySelector('ytd-transcript-renderer') || 
-                                    document.querySelector('.ytd-transcript-renderer');
-                                    
-            if (!transcriptPanel) {
-                reject("Transcript panel not found after clicking button");
-                return;
-            }
-            
-            // Extract text from transcript segments
-            const segments = transcriptPanel.querySelectorAll('ytd-transcript-segment-renderer') || 
-                            transcriptPanel.querySelectorAll('.ytd-transcript-segment-renderer');
-                            
-            if (!segments || segments.length === 0) {
-                reject("No transcript segments found");
-                return;
-            }
-            
-            const transcriptText = Array.from(segments).map(segment => {
-                const timeElement = segment.querySelector('.segment-timestamp') || 
-                                   segment.querySelector('[class*="timestamp"]');
-                const textElement = segment.querySelector('.segment-text') || 
-                                   segment.querySelector('[class*="text"]');
-                                   
-                if (timeElement && textElement) {
-                    return `[${timeElement.textContent.trim()}] ${textElement.textContent.trim()}`;
-                }
-                return '';
-            }).filter(text => text.length > 0).join('\n');
-            
-            resolve(transcriptText);
-            
-            // Close transcript panel after extraction
-            const closeButton = document.querySelector('button[aria-label="Close transcript"]') || 
-                               document.querySelector('.ytd-transcript-renderer [aria-label="Close"]');
-            if (closeButton) {
-                closeButton.click();
-            }
-        }
+  // "574,688" -> 574688, "5.7K" -> 5700
+  function toNumber(s) {
+    const m = clean(s).match(/(\d[\d.,   ]*)\s*([KMB])?/i);
+    if (!m) return null;
+    if (m[2]) return Math.round(parseFloat(m[1].replace(',', '.')) * { K: 1e3, M: 1e6, B: 1e9 }[m[2].toUpperCase()]);
+    return Number(m[1].replace(/\D/g, ''));
+  }
+
+  function toSeconds(stamp) {
+    return stamp.trim().split(':').reduce((t, n) => t * 60 + Number(n), 0);
+  }
+
+  async function getVideo() {
+    const id = videoId();
+    if (!id) return { id: null };
+    const short = location.pathname.startsWith('/shorts/');
+    const root = short ? null : await until(() => {
+      const el = $('ytd-watch-metadata');
+      return el && clean($('h1', el)?.textContent) && el;
     });
-}
+    if (!root) return { id, short, title: document.title.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, ''), chapters: [] };
 
-// Extract available caption tracks from YouTube player
-function getAvailableCaptionTracks() {
-    return new Promise((resolve, reject) => {
-        try {
-            // Try to access the YouTube player's caption tracks
-            const player = document.querySelector('#movie_player');
-            if (!player) {
-                reject("YouTube player not found");
-                return;
-            }
-
-            // Look for caption/subtitle button
-            const captionButton = document.querySelector('.ytp-subtitles-button') || 
-                                 document.querySelector('[aria-label*="Subtitles"]') ||
-                                 document.querySelector('[title*="Subtitles"]');
-                                 
-            if (!captionButton) {
-                reject("Caption button not found in player");
-                return;
-            }
-
-            // Click the caption button to open the menu
-            captionButton.click();
-            
-            setTimeout(() => {
-                // Look for the settings/gear button in the caption menu
-                const settingsButton = document.querySelector('.ytp-settings-button') ||
-                                      document.querySelector('[aria-label*="Settings"]');
-                
-                if (settingsButton) {
-                    settingsButton.click();
-                    
-                    setTimeout(() => {
-                        // Look for "Subtitles/CC" option in settings menu
-                        const subtitleOption = Array.from(document.querySelectorAll('.ytp-menuitem'))
-                            .find(item => item.textContent?.includes('Subtitles') || item.textContent?.includes('CC'));
-                        
-                        if (subtitleOption) {
-                            subtitleOption.click();
-                            
-                            setTimeout(() => {
-                                // Extract available languages
-                                const languageItems = document.querySelectorAll('.ytp-menuitem');
-                                const availableLanguages = [];
-                                
-                                languageItems.forEach(item => {
-                                    const text = item.textContent?.trim();
-                                    if (text && text !== 'Off' && text !== 'Subtitles/CC') {
-                                        // Parse language info
-                                        const langMatch = text.match(/(.+?)(?:\s*\((.+?)\))?$/);
-                                        if (langMatch) {
-                                            const langName = langMatch[1].trim();
-                                            const langType = langMatch[2] || 'Unknown';
-                                            
-                                            // Try to extract language code from attributes or data
-                                            const langCode = extractLanguageCode(item, langName);
-                                            
-                                            availableLanguages.push({
-                                                name: langName,
-                                                code: langCode,
-                                                type: langType,
-                                                element: item
-                                            });
-                                        }
-                                    }
-                                });
-                                
-                                // Close the menu
-                                document.body.click();
-                                
-                                resolve(availableLanguages);
-                            }, 500);
-                        } else {
-                            document.body.click();
-                            reject("Subtitles option not found in settings");
-                        }
-                    }, 500);
-                } else {
-                    document.body.click();
-                    reject("Settings button not found");
-                }
-            }, 500);
-            
-        } catch (error) {
-            reject(`Error accessing caption tracks: ${error.message}`);
-        }
-    });
-}
-
-// Extract language code from various sources
-function extractLanguageCode(element, languageName) {
-    // Try to get language code from data attributes
-    const dataLang = element.getAttribute('data-language-code') || 
-                     element.getAttribute('data-lang') ||
-                     element.getAttribute('lang');
-    
-    if (dataLang) return dataLang;
-    
-    // Map common language names to codes
-    const languageMap = {
-        'English': 'en',
-        'Spanish': 'es',
-        'French': 'fr',
-        'German': 'de',
-        'Japanese': 'ja',
-        'Korean': 'ko',
-        'Chinese': 'zh',
-        'Arabic': 'ar',
-        'Hindi': 'hi',
-        'Portuguese': 'pt',
-        'Russian': 'ru',
-        'Italian': 'it',
-        'Dutch': 'nl',
-        'Swedish': 'sv',
-        'Danish': 'da',
-        'Norwegian': 'no',
-        'Finnish': 'fi',
-        'Turkish': 'tr',
-        'Polish': 'pl',
-        'Ukrainian': 'uk',
-        'Tamil': 'ta',
-        'Telugu': 'te',
-        'Bengali': 'bn',
-        'Malayalam': 'ml',
-        'Kannada': 'kn',
-        'Gujarati': 'gu',
-        'Punjabi': 'pa',
-        'Marathi': 'mr',
-        'Urdu': 'ur',
-        'Thai': 'th',
-        'Vietnamese': 'vi',
-        'Indonesian': 'id',
-        'Malay': 'ms',
-        'Hebrew': 'he',
-        'Persian': 'fa'
+    const info = clean($('ytd-watch-info-text tp-yt-paper-tooltip, #info-container', root)?.textContent);
+    const like = $('like-button-view-model button', root);
+    const seen = new Set();
+    const chapters = $$('ytd-macro-markers-list-item-renderer').map((el) => ({
+      time: clean($('#time', el)?.textContent), title: clean($('h4, .macro-markers', el)?.textContent),
+    })).filter((c) => /^[\d:]+$/.test(c.time) && c.title && !seen.has(c.time) && seen.add(c.time));
+    return {
+      id,
+      short,
+      title: clean($('h1', root).textContent),
+      channel: clean($('ytd-channel-name a', root)?.textContent),
+      subscribers: clean($('#owner-sub-count', root)?.textContent),
+      info,
+      views: /\d/.test(info) ? toNumber(info) : null,
+      likes: /\d/.test(like?.ariaLabel || '') ? toNumber(like.ariaLabel.match(/\d[\d.,   ]*/)[0]) : null,
+      commentCount: toNumber($('ytd-comments-header-renderer #count')?.textContent),
+      description: ($('ytd-text-inline-expander yt-attributed-string, #description-inline-expander', root)?.textContent || '').trim().slice(0, 3000),
+      chapters,
     };
-    
-    // Try exact match first
-    if (languageMap[languageName]) {
-        return languageMap[languageName];
+  }
+
+  const SEGMENTS = 'transcript-segment-view-model, ytd-transcript-segment-renderer';
+  const readSegments = () => $$(SEGMENTS).map((el) => ({
+    t: toSeconds($('.ytwTranscriptSegmentViewModelTimestamp, .segment-timestamp', el)?.textContent || '0'),
+    text: clean($('.ytAttributedStringHost, .segment-text', el)?.textContent),
+  })).filter((s) => s.text);
+  const signature = () => readSegments().slice(0, 5).map((s) => s.text).join('|');
+
+  let lastRead = { id: null, sig: '' };
+
+  async function getTranscript() {
+    const id = videoId();
+    if (location.pathname.startsWith('/shorts/')) return { error: 'short' };
+    const button = await until(() => $('ytd-watch-metadata ytd-video-description-transcript-section-renderer button')
+      || $('ytd-video-description-transcript-section-renderer button'), 6000);
+    const wasOpen = $$(SEGMENTS).some((el) => el.offsetParent);
+    if (!button && !wasOpen) return { error: 'none' };
+    if (!wasOpen) button.click();
+
+    // After moving between videos YouTube can briefly keep the previous video's lines.
+    const stale = () => lastRead.id && lastRead.id !== id && signature() === lastRead.sig;
+    let count = -1;
+    const ready = await until(() => {
+      const n = $$(SEGMENTS).length;
+      const settled = n > 0 && n === count && !stale();
+      count = n;
+      return settled;
+    }, 12000, 400);
+    if (videoId() !== id) return { error: 'changed' };
+    const segments = ready ? readSegments() : [];
+    if (segments.length) lastRead = { id, sig: signature() };
+    if (!wasOpen) {
+      const panel = $(SEGMENTS)?.closest('ytd-engagement-panel-section-list-renderer')
+        || $('ytd-engagement-panel-section-list-renderer[visibility$="EXPANDED"]');
+      $('#visibility-button button', panel || document.createElement('i'))?.click();
     }
-    
-    // Try partial match
-    for (const [name, code] of Object.entries(languageMap)) {
-        if (languageName.toLowerCase().includes(name.toLowerCase()) || 
-            name.toLowerCase().includes(languageName.toLowerCase())) {
-            return code;
-        }
-    }
-    
-    // If no match found, return a simplified version of the name
-    return languageName.toLowerCase().replace(/[^a-z]/g, '').substring(0, 3);
-}
+    return segments.length ? { id, segments } : { error: 'empty' };
+  }
 
-// Extract captions for a specific language from the player
-function extractCaptionsForLanguage(languageInfo) {
-    return new Promise((resolve, reject) => {
-        try {
-            // Click the caption button to open the menu
-            const captionButton = document.querySelector('.ytp-subtitles-button') || 
-                                 document.querySelector('[aria-label*="Subtitles"]');
-                                 
-            if (!captionButton) {
-                reject("Caption button not found");
-                return;
-            }
+  const readComments = () => $$('ytd-comments ytd-comment-thread-renderer').map((el) => ({
+    author: clean($('#author-text', el)?.textContent),
+    text: ($('#content-text', el)?.innerText || '').trim(),
+    likes: toNumber($('#vote-count-middle', el)?.textContent) || 0,
+    when: clean($('#published-time-text', el)?.textContent),
+  })).filter((c) => c.text);
 
-            captionButton.click();
-            
-            setTimeout(() => {
-                const settingsButton = document.querySelector('.ytp-settings-button');
-                
-                if (settingsButton) {
-                    settingsButton.click();
-                    
-                    setTimeout(() => {
-                        const subtitleOption = Array.from(document.querySelectorAll('.ytp-menuitem'))
-                            .find(item => item.textContent?.includes('Subtitles') || item.textContent?.includes('CC'));
-                        
-                        if (subtitleOption) {
-                            subtitleOption.click();
-                            
-                            setTimeout(() => {
-                                // Find and click the specific language
-                                const targetLangItem = Array.from(document.querySelectorAll('.ytp-menuitem'))
-                                    .find(item => item.textContent?.includes(languageInfo.name));
-                                
-                                if (targetLangItem) {
-                                    targetLangItem.click();
-                                    
-                                    // Wait for captions to load and start extracting
-                                    setTimeout(() => {
-                                        startCaptionExtraction(languageInfo, resolve, reject);
-                                    }, 1000);
-                                } else {
-                                    document.body.click();
-                                    reject(`Language ${languageInfo.name} not found in menu`);
-                                }
-                            }, 500);
-                        } else {
-                            document.body.click();
-                            reject("Subtitles option not found");
-                        }
-                    }, 500);
-                } else {
-                    document.body.click();
-                    reject("Settings button not found");
-                }
-            }, 500);
-            
-        } catch (error) {
-            reject(`Error extracting captions for ${languageInfo.name}: ${error.message}`);
-        }
-    });
-}
-
-// Start extracting caption text as it appears
-function startCaptionExtraction(languageInfo, resolve, reject) {
-    const captionTexts = [];
-    const extractedTexts = new Set(); // Avoid duplicates
-    const MAX_CAPTION_ENTRIES = 5000; // Safety limit to prevent unbounded growth
-    let extractionStartTime = Date.now();
-    const maxExtractionTime = 30000; // 30 seconds max
-    let lastCaptionTime = Date.now();
-
-    // Ensure playback is running so subtitles render.
+  async function getComments(max) {
+    const id = videoId();
+    if (location.pathname.startsWith('/shorts/')) return { error: 'short' };
+    const section = await until(() => $('ytd-comments'));
+    if (!section) return { error: 'none' };
+    const back = window.scrollY;
+    const stillHere = () => videoId() === id;
     try {
-        const videoEl = document.querySelector('video');
-        if (videoEl && videoEl.paused) {
-            videoEl.play().catch(() => {});
-        }
-    } catch (_) {
-        // Ignore playback control issues and continue extraction attempts.
+      section.scrollIntoView();
+      await until(() => $('ytd-comments ytd-comment-thread-renderer, ytd-comments ytd-message-renderer') || !stillHere(), 10000);
+      let idle = 0;
+      while (stillHere() && idle < 3) {
+        const n = readComments().length;
+        if (n >= max) break;
+        const more = $$('ytd-comments ytd-continuation-item-renderer').filter((e) => e.offsetParent && !e.closest('ytd-comment-thread-renderer')).at(-1);
+        // No loader means either the end of the list or that YouTube is still drawing, so look again.
+        more?.scrollIntoView();
+        const grew = await until(() => readComments().length > n || !stillHere(), more ? 4000 : 1000);
+        idle = grew ? 0 : idle + 1;
+      }
+    } finally {
+      window.scrollTo(0, stillHere() ? back : 0);
     }
+    if (!stillHere()) return { error: 'changed' };
+    const comments = readComments().slice(0, max);
+    return comments.length
+      ? { id, comments, total: toNumber($('ytd-comments-header-renderer #count')?.textContent) }
+      : { error: 'none' };
+  }
 
-    const captionExtractor = setInterval(() => {
-        const currentTime = Date.now();
+  function player() {
+    return $('#movie_player video, #shorts-player video, video');
+  }
 
-        // Stop if we've been extracting too long without new content, or hit safety limit
-        if (currentTime - lastCaptionTime > 5000 || currentTime - extractionStartTime > maxExtractionTime || captionTexts.length >= MAX_CAPTION_ENTRIES) {
-            clearInterval(captionExtractor);
-            
-            if (captionTexts.length > 0) {
-                const transcript = captionTexts.join('\n');
-                resolve({
-                    language: languageInfo,
-                    transcript: transcript,
-                    extractedSegments: captionTexts.length
-                });
-            } else {
-                reject(`No captions found for ${languageInfo.name} after ${(currentTime - extractionStartTime) / 1000}s`);
-            }
-            return;
-        }
-        
-        // Look for caption elements
-        const captionElements = document.querySelectorAll('.caption-window .captions-text') ||
-                               document.querySelectorAll('.ytp-caption-segment') ||
-                               document.querySelectorAll('.captions-text') ||
-                               document.querySelectorAll('[class*="caption"]');
-        
-        captionElements.forEach(element => {
-            const text = element.textContent?.trim();
-            if (text && !extractedTexts.has(text)) {
-                extractedTexts.add(text);
-                
-                // Try to get timestamp from video player
-                const player = document.querySelector('#movie_player');
-                let timestamp = 'Unknown';
-                
-                if (player && typeof player.getCurrentTime === 'function') {
-                    const seconds = Math.floor(player.getCurrentTime());
-                    const minutes = Math.floor(seconds / 60);
-                    const remainingSeconds = seconds % 60;
-                    timestamp = `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
-                }
-                
-                captionTexts.push(`[${timestamp}] ${text}`);
-                lastCaptionTime = currentTime;
-            }
-        });
-        
-    }, 200); // Check every 200ms for new captions (reduced from 100ms to save CPU)
-    
-    // Auto-resolve if no captions appear after 10 seconds
-    setTimeout(() => {
-        if (captionTexts.length === 0) {
-            clearInterval(captionExtractor);
-            reject(`No captions detected for ${languageInfo.name} after 10 seconds`);
-        }
-    }, 10000);
-}
+  let seekTurn = 0;
+  const actions = {
+    video: getVideo,
+    transcript: getTranscript,
+    comments: (m) => getComments(m.max),
+    time: () => ($('.ad-showing') ? { t: null, ad: true } : { t: player()?.currentTime ?? null }),
+    seek: async (m) => {
+      // Ads play in the same element, so wait for the video itself. A newer click replaces this one.
+      const turn = ++seekTurn;
+      const id = videoId();
+      const ready = await until(() => turn !== seekTurn || videoId() !== id || !$('.ad-showing'), 120000, 300);
+      if (!ready || turn !== seekTurn || videoId() !== id) return {};
+      const v = player();
+      if (v) { v.currentTime = m.t; v.play().catch(() => {}); }
+      return {};
+    },
+  };
 
-// Extract multiple language captions from browser player
-function extractMultiLanguageCaptionsFromPlayer(preferredLanguages = []) {
-    return new Promise(async (resolve, reject) => {
-        try {
-            // First, get all available caption tracks
-            const availableLanguages = await getAvailableCaptionTracks();
-            
-            if (availableLanguages.length === 0) {
-                reject("No caption tracks found in player");
-                return;
-            }
-            
-            const results = {
-                availableLanguages: availableLanguages,
-                extractedCaptions: {},
-                errors: []
-            };
-            
-            // Determine which languages to extract
-            let languagesToExtract = availableLanguages;
-            
-            if (preferredLanguages.length > 0) {
-                languagesToExtract = availableLanguages.filter(lang => 
-                    preferredLanguages.some(prefLang => 
-                        lang.code === prefLang || 
-                        lang.name.toLowerCase().includes(prefLang.toLowerCase())
-                    )
-                );
-                
-                // If no preferred languages found, fall back to first available
-                if (languagesToExtract.length === 0) {
-                    languagesToExtract = [availableLanguages[0]];
-                }
-            }
-            
-            // Extract captions for each language
-            for (const langInfo of languagesToExtract) {
-                try {
-                    const captionData = await extractCaptionsForLanguage(langInfo);
-                    results.extractedCaptions[langInfo.code] = captionData;
-                } catch (error) {
-                    results.errors.push({
-                        language: langInfo.name,
-                        code: langInfo.code,
-                        error: error.toString()
-                    });
-                }
-                
-                // Small delay between language extractions
-                await new Promise(resolve => setTimeout(resolve, 1000));
-            }
-            
-            resolve(results);
-            
-        } catch (error) {
-            reject(`Error extracting multi-language captions: ${error.message}`);
-        }
-    });
-}
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (!Object.hasOwn(actions, msg?.type)) return false;
+    Promise.resolve().then(() => actions[msg.type](msg)).then(reply, (e) => reply({ error: String(e?.message || e) }));
+    return true;
+  });
 
-// Scrape comments directly from the YouTube page DOM (no API key needed)
-function scrapeCommentsFromPage(maxComments = 100) {
-    return new Promise(async (resolve, reject) => {
-        try {
-            // Scroll to comments section to trigger lazy loading
-            const commentsSection = document.querySelector('ytd-comments#comments') ||
-                                   document.querySelector('#comments');
-            if (commentsSection) {
-                commentsSection.scrollIntoView({ behavior: 'instant' });
-            } else {
-                // Try scrolling down to trigger comment loading
-                window.scrollBy(0, 800);
-            }
-
-            await new Promise(r => setTimeout(r, 1500));
-
-            let previousCount = 0;
-            let stableCount = 0;
-
-            // Scroll progressively to load more comments
-            for (let i = 0; i < 30; i++) {
-                const commentElements = document.querySelectorAll('ytd-comment-thread-renderer');
-                if (commentElements.length >= maxComments) break;
-
-                if (commentElements.length === previousCount) {
-                    stableCount++;
-                    if (stableCount >= 4) break; // No new comments loading
-                } else {
-                    stableCount = 0;
-                }
-                previousCount = commentElements.length;
-
-                window.scrollBy(0, 600);
-                await new Promise(r => setTimeout(r, 800));
-            }
-
-            // Extract comment data
-            const commentElements = document.querySelectorAll('ytd-comment-thread-renderer');
-            const comments = [];
-            const seen = new Set();
-
-            commentElements.forEach((element, index) => {
-                if (index >= maxComments) return;
-
-                const textEl = element.querySelector('#content-text');
-                const authorEl = element.querySelector('#author-text span') ||
-                                element.querySelector('#author-text');
-                const likesEl = element.querySelector('#vote-count-middle');
-
-                if (textEl) {
-                    const text = textEl.textContent.trim();
-                    if (text && !seen.has(text)) {
-                        seen.add(text);
-                        comments.push({
-                            text: text,
-                            author: authorEl ? authorEl.textContent.trim() : 'Unknown',
-                            likes: likesEl ? parseInt(likesEl.textContent.trim().replace(/[^0-9]/g, '')) || 0 : 0
-                        });
-                    }
-                }
-            });
-
-            // Scroll back to top
-            window.scrollTo(0, 0);
-
-            if (comments.length === 0) {
-                reject("No comments found on page. Comments may be disabled or the page hasn't loaded fully.");
-                return;
-            }
-
-            resolve(comments);
-        } catch (error) {
-            reject(`Error scraping comments: ${error.message}`);
-        }
-    });
-}
-
-// Handle messages from background script
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.action === "getVideoInfo") {
-        sendResponse(getVideoMetadata());
-        return true;
-    }
-    
-    if (request.action === "extractTranscriptFromPage") {
-        extractTranscriptFromPage()
-            .then(transcript => sendResponse({ success: true, transcript }))
-            .catch(error => sendResponse({ success: false, error: error.toString() }));
-        return true; // Keep message channel open for async response
-    }
-    
-    if (request.action === "getAvailableCaptionTracks") {
-        getAvailableCaptionTracks()
-            .then(tracks => sendResponse({ success: true, tracks }))
-            .catch(error => sendResponse({ success: false, error: error.toString() }));
-        return true;
-    }
-    
-    if (request.action === "extractCaptionsFromPlayer") {
-        const preferredLanguages = request.preferredLanguages || [];
-        extractMultiLanguageCaptionsFromPlayer(preferredLanguages)
-            .then(results => sendResponse({ success: true, results }))
-            .catch(error => sendResponse({ success: false, error: error.toString() }));
-        return true;
-    }
-    
-    if (request.action === "extractSingleLanguageCaptions") {
-        const languageInfo = request.languageInfo;
-        extractCaptionsForLanguage(languageInfo)
-            .then(result => sendResponse({ success: true, result }))
-            .catch(error => sendResponse({ success: false, error: error.toString() }));
-        return true;
-    }
-    
-    if (request.action === "scrapeCommentsFromPage") {
-        const maxComments = request.maxComments || 100;
-        scrapeCommentsFromPage(maxComments)
-            .then(comments => sendResponse({ success: true, comments }))
-            .catch(error => sendResponse({ success: false, error: error.toString() }));
-        return true;
-    }
-
-    if (request.action === "displayFactCheck") {
-        // Display fact check in a floating panel
-        const panel = document.createElement('div');
-        panel.className = 'yt-context-analyzer-panel';
-        panel.style = `
-            position: fixed;
-            bottom: 20px;
-            right: 20px;
-            width: 300px;
-            max-height: 400px;
-            background: white;
-            border: 1px solid #ccc;
-            border-radius: 5px;
-            padding: 10px;
-            z-index: 9999;
-            overflow-y: auto;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.2);
-        `;
-        
-        const closeBtn = document.createElement('button');
-        closeBtn.textContent = '×';
-        closeBtn.style = `
-            position: absolute;
-            top: 5px;
-            right: 5px;
-            background: none;
-            border: none;
-            font-size: 20px;
-            cursor: pointer;
-        `;
-        closeBtn.onclick = () => panel.remove();
-        
-        const title = document.createElement('h3');
-        title.textContent = 'Fact Check Result';
-        title.style = 'margin-top: 0; margin-bottom: 10px;';
-        
-        const content = document.createElement('div');
-        if (request.result) {
-            content.innerHTML = `
-                <strong>Verdict:</strong> ${request.result.verdict || 'Unknown'}<br>
-                <strong>Confidence:</strong> ${request.result.confidence ? (request.result.confidence * 100).toFixed(0) + '%' : 'Unknown'}<br>
-                <strong>Explanation:</strong> ${request.result.explanation || 'No explanation provided.'}
-            `;
-        } else if (request.error) {
-            content.innerHTML = `<p style="color: red;">Error: ${request.error}</p>`;
-        }
-        
-        panel.appendChild(closeBtn);
-        panel.appendChild(title);
-        panel.appendChild(content);
-        document.body.appendChild(panel);
-        
-        // Auto-remove after 30 seconds
-        setTimeout(() => {
-            if (document.body.contains(panel)) {
-                panel.remove();
-            }
-        }, 30000);
-        
-        return true;
-    }
-});
+  function addButton() {
+    if (location.pathname !== '/watch' || $('#yca-ask')) return;
+    const bar = $('ytd-watch-metadata #owner');
+    if (!bar) return;
+    const b = document.createElement('button');
+    b.id = 'yca-ask';
+    b.type = 'button';
+    b.textContent = 'Ask';
+    b.title = 'Ask about this video';
+    b.addEventListener('click', () => chrome.runtime.sendMessage({ type: 'open-panel' }));
+    const css = document.createElement('style');
+    css.textContent = `
+      #yca-ask { height: 36px; padding: 0 16px; margin-left: 8px; border: 0; border-radius: 18px; cursor: pointer; flex: none;
+        font: 500 14px/36px Roboto, Arial, sans-serif; background: #f2f2f2; color: #0f0f0f; }
+      #yca-ask:hover { background: #e5e5e5; }
+      html[dark] #yca-ask { background: #272727; color: #f1f1f1; }
+      html[dark] #yca-ask:hover { background: #3f3f3f; }`;
+    b.append(css);
+    bar.append(b);
+  }
+  // This row is drawn late and redrawn on navigation.
+  const keep = setInterval(() => {
+    if (!chrome.runtime?.id) clearInterval(keep); // extension was reloaded
+    else addButton();
+  }, 1000);
+  addButton();
+})();
