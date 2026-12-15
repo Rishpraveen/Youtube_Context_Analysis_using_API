@@ -35,3 +35,10 @@ _metadata/
 
 # Tests coverage
 coverage/
+
+# Created by helper/install.py
+helper/.venv/
+helper/host.bat
+helper/host.sh
+helper/com.*.json
+__pycache__/
